@@ -1,0 +1,66 @@
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
+spring:
+  application:
+    name: pena-pay-auth
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/pena_auth}
+    username: ${SPRING_DATASOURCE_USERNAME:pena_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  flyway:
+    url: ${SPRING_FLYWAY_URL:${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/pena_auth}}
+    user: ${SPRING_FLYWAY_USER:pena_migrator}
+    password: ${SPRING_FLYWAY_PASSWORD:}
+    locations: classpath:db/migration
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 2s
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: true
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+auth:
+  require-https: false
+  csp-policy: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+  origins: ${AUTH_ALLOWED_ORIGINS:http://localhost:5173}
+  issuer: ${AUTH_ISSUER:https://auth.penapay.local}
+  frontend-url: ${AUTH_FRONTEND_URL:http://localhost:5173}
+  encryption-key: ${AUTH_ENCRYPTION_KEY:}
+  jwt-private-key: ${AUTH_JWT_PRIVATE_KEY:}
+  jwt-public-key: ${AUTH_JWT_PUBLIC_KEY:}
+  test-admin-email: admin@admin.com
+  test-admin-totp-secret: ${TEST_ADMIN_TOTP_SECRET:}
+  access-ttl: 15m
+  refresh-ttl: 30d
+management:
+  endpoints:
+    enabled-by-default: false
+logging:
+  structured:
+    format:
+      console: logstash
+  level:
+    root: INFO
+    org.springframework.security: WARN

@@ -1,0 +1,171 @@
+name: Security checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      scan_level:
+        description: ZAP scan depth
+        type: choice
+        options: [baseline, full]
+        default: baseline
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Test and package
+        working-directory: backend
+        run: mvn -B verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-and-build-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/site/jacoco/
+          if-no-files-found: ignore
+
+  sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: SpotBugs and Find Security Bugs
+        working-directory: backend
+        run: mvn -B -Psecurity-scans -DskipDependencyCheck=true -DskipTests verify
+      - name: Generate SpotBugs report
+        working-directory: backend
+        run: mvn -B -DskipDependencyCheck=true -DskipTests spotbugs:spotbugs
+      - name: Semgrep
+        run: docker run --rm -v "$PWD:/src" semgrep/semgrep:1.139.0 semgrep --config p/java --config p/security-audit --error --json --output /src/backend/target/semgrep.json /src/backend/src/main/java
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sast-reports
+          path: |
+            backend/target/spotbugsXml.xml
+            backend/target/semgrep.json
+          if-no-files-found: ignore
+
+  sca:
+    runs-on: ubuntu-latest
+    env:
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: OWASP Dependency-Check
+        working-directory: backend
+        run: mvn -B -Psecurity-scans -DskipTests org.owasp:dependency-check-maven:12.1.6:check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sca-reports
+          path: |
+            backend/target/dependency-check-report.html
+            backend/target/dependency-check-report.json
+          if-no-files-found: ignore
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          build-mode: manual
+      - name: Compile for CodeQL
+        working-directory: backend
+        run: mvn -B -DskipTests package
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:java-kotlin"
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --source=/repo --no-git --redact --report-format=json --report-path=/repo/reports/gitleaks.json --exit-code=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gitleaks-report
+          path: reports/gitleaks.json
+          if-no-files-found: ignore
+
+  dast:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Create disposable test secrets
+        run: node backend/scripts/init-dev-env.mjs
+      - name: Start isolated test stack
+        run: docker compose -p pena-auth up --build -d backend
+      - name: Wait for API
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail http://localhost:8080/api/auth/csrf >/dev/null; then exit 0; fi
+            sleep 3
+          done
+          docker compose -p pena-auth logs backend
+          exit 1
+      - name: OWASP ZAP baseline
+        if: ${{ github.event.inputs.scan_level != 'full' }}
+        run: |
+          mkdir -p reports/zap
+          docker run --rm --network pena-auth_default -v "$PWD/reports/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://backend:8080/api/auth/csrf -l FAIL -I -r zap-baseline.html -J zap-baseline.json
+      - name: OWASP ZAP full scan
+        if: ${{ github.event.inputs.scan_level == 'full' }}
+        run: |
+          mkdir -p reports/zap
+          docker run --rm --network pena-auth_default -v "$PWD/reports/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://backend:8080/api/auth/csrf -m 5 -l FAIL -I -r zap-full.html -J zap-full.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: reports/zap/
+          if-no-files-found: ignore
+      - name: Stop isolated test stack
+        if: always()
+        run: docker compose -p pena-auth down -v
